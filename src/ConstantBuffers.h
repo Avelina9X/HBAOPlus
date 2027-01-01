@@ -232,10 +232,65 @@ struct GFSDK_D3D12_ConstantBufferView
 };
 
 //--------------------------------------------------------------------------------
+
 class BaseConstantBuffer
 {
 public:
-    BaseConstantBuffer(UINT ByteWidth)
+	BaseConstantBuffer(UINT ByteWidth)
+		: m_ByteWidth(ByteWidth)
+	{
+	}
+
+	void Create(GFSDK_D3D12_GraphicsContext* pContext, CBVSRVUAVLayoutBase Base, UINT BaseOffset)
+	{
+		ASSERT(!m_pConstantBuffer.pResource);
+
+		// CB size is required to be 256-byte aligned.
+		const UINT AlignedByteWidth = ALIGNED_SIZE(m_ByteWidth, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+
+		THROW_IF_FAILED(pContext->pDevice->CreateCommittedResource(
+			&CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD, pContext->NodeMask, pContext->NodeMask),
+			D3D12_HEAP_FLAG_NONE,
+			&CD3DX12_RESOURCE_DESC::Buffer(AlignedByteWidth),
+			D3D12_RESOURCE_STATE_GENERIC_READ,
+			nullptr,
+			IID_PPV_ARGS(&m_pConstantBuffer.pResource)));
+
+		D3D12_CONSTANT_BUFFER_VIEW_DESC cbvDesc = {};
+		cbvDesc.BufferLocation = m_pConstantBuffer.pResource->GetGPUVirtualAddress();
+		cbvDesc.SizeInBytes = AlignedByteWidth;
+
+		m_pConstantBuffer.CpuHandle = pContext->DescHeaps.CBVSRVUAV.GetCPUHandle((UINT)Base + BaseOffset);
+		pContext->pDevice->CreateConstantBufferView(&cbvDesc, m_pConstantBuffer.CpuHandle);
+
+		m_pConstantBuffer.pResource->Map(0, nullptr, reinterpret_cast<void**>(&mCBUploadPtr));
+	}
+
+	void Release()
+	{
+		if (m_pConstantBuffer.pResource)
+		{
+			m_pConstantBuffer.pResource->Unmap(0, nullptr);
+			SAFE_RELEASE(m_pConstantBuffer.pResource);
+		}
+	}
+
+	void UpdateCB(GFSDK_D3D12_GraphicsContext* pGraphicsContext, void* pData)
+	{
+		memcpy(mCBUploadPtr, pData, m_ByteWidth);
+	}
+
+	GFSDK_D3D12_ConstantBufferView m_pConstantBuffer;
+
+protected:
+	UINT m_ByteWidth;
+	void* mCBUploadPtr;
+};
+
+class BaseConstantRingBuffer
+{
+public:
+	BaseConstantRingBuffer(UINT ByteWidth)
         : m_ByteWidth(ByteWidth)
     {
     }
@@ -244,14 +299,22 @@ public:
     {
         ASSERT(!m_pConstantBuffer.pResource);
 
+		THROW_IF_FAILED(pContext->pDevice->CreateCommittedResource(
+			&CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD, pContext->NodeMask, pContext->NodeMask),
+			D3D12_HEAP_FLAG_NONE,
+			&CD3DX12_RESOURCE_DESC::Buffer(m_ByteWidth * pContext->kMaxFramesInFlight),
+			D3D12_RESOURCE_STATE_GENERIC_READ,
+			nullptr,
+			IID_PPV_ARGS(m_pUploadBuffer.ReleaseAndGetAddressOf())));
+
         // CB size is required to be 256-byte aligned.
         const UINT AlignedByteWidth = ALIGNED_SIZE(m_ByteWidth, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 
         THROW_IF_FAILED(pContext->pDevice->CreateCommittedResource(
-            &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD, pContext->NodeMask, pContext->NodeMask),
+            &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT, pContext->NodeMask, pContext->NodeMask),
             D3D12_HEAP_FLAG_NONE,
             &CD3DX12_RESOURCE_DESC::Buffer(AlignedByteWidth),
-            D3D12_RESOURCE_STATE_GENERIC_READ,
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
             nullptr,
             IID_PPV_ARGS(&m_pConstantBuffer.pResource)));
 
@@ -262,24 +325,30 @@ public:
         m_pConstantBuffer.CpuHandle = pContext->DescHeaps.CBVSRVUAV.GetCPUHandle((UINT)Base + BaseOffset);
         pContext->pDevice->CreateConstantBufferView(&cbvDesc, m_pConstantBuffer.CpuHandle);
 
-        m_pConstantBuffer.pResource->Map(0, nullptr, reinterpret_cast<void**>(&mCBUploadPtr));
+		m_pUploadBuffer->Map(0, nullptr, reinterpret_cast<void**>(&mCBUploadPtr));
     }
 
     void Release()
     {
         if (m_pConstantBuffer.pResource)
         {
-            m_pConstantBuffer.pResource->Unmap(0, nullptr);
+			m_pUploadBuffer->Unmap(0, nullptr);
             SAFE_RELEASE(m_pConstantBuffer.pResource);
         }
+		m_pUploadBuffer.Reset();
     }
 
     void UpdateCB(GFSDK_D3D12_GraphicsContext* pGraphicsContext, void* pData)
     {
-        memcpy(mCBUploadPtr, pData, m_ByteWidth);
+        memcpy(reinterpret_cast<uint8_t *>( mCBUploadPtr ) + m_ByteWidth * pGraphicsContext->FrameIndex, pData, m_ByteWidth);
+
+		pGraphicsContext->AddResourceBarrier( m_pConstantBuffer.pResource, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_RESOURCE_STATE_COPY_DEST );
+		pGraphicsContext->pCmdList->CopyBufferRegion( m_pConstantBuffer.pResource, 0, m_pUploadBuffer.Get(), m_ByteWidth * pGraphicsContext->FrameIndex, m_ByteWidth );
+		pGraphicsContext->AddResourceBarrier( m_pConstantBuffer.pResource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
     }
 
     GFSDK_D3D12_ConstantBufferView m_pConstantBuffer;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_pUploadBuffer;
 
 protected:
     UINT m_ByteWidth;
@@ -287,12 +356,12 @@ protected:
 };
 
 //--------------------------------------------------------------------------------
-class GlobalConstantBuffer : public GlobalConstants, public D3D12::BaseConstantBuffer
+class GlobalConstantBuffer : public GlobalConstants, public D3D12::BaseConstantRingBuffer
 {
 public:
     GlobalConstantBuffer()
         : GlobalConstants()
-        , D3D12::BaseConstantBuffer(sizeof(m_Data))
+        , D3D12::BaseConstantRingBuffer(sizeof(m_Data))
     {
     }
     void UpdateBuffer(GFSDK_D3D12_GraphicsContext* pGraphicsContext, GFSDK_SSAO_RenderMask RenderMask)

@@ -931,6 +931,7 @@ public:
         const GFSDK_SSAO_InputData_D3D12& InputData,
         const GFSDK_SSAO_Parameters& Parameters,
         const GFSDK_SSAO_Output_D3D12& Output,
+		GFSDK_SSAO_UINT FrameIndex,
         GFSDK_SSAO_RenderMask RenderMask = GFSDK_SSAO_RENDER_AO) = 0;
 
     //---------------------------------------------------------------------------------------------------

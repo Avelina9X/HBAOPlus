@@ -224,11 +224,12 @@ GFSDK_SSAO_Status GFSDK::SSAO::D3D12::Renderer::RenderAO(
     const GFSDK_SSAO_InputData_D3D12& InputData,
     const GFSDK_SSAO_Parameters& Parameters,
     const GFSDK_SSAO_Output_D3D12& Output,
+	UINT FrameIndex,
     GFSDK_SSAO_RenderMask RenderMask)
 {
     GFSDK_SSAO_Status Status;
 
-    if (!pCmdList || !pCmdQueue)
+    if (!pCmdList || !pCmdQueue || FrameIndex >= m_GraphicsContext.kMaxFramesInFlight)
     {
         return GFSDK_SSAO_NULL_ARGUMENT;
     }
@@ -243,6 +244,7 @@ GFSDK_SSAO_Status GFSDK::SSAO::D3D12::Renderer::RenderAO(
     m_GraphicsContext.pCmdList = pCmdList;
     m_GraphicsContext.pCmdQueue = pCmdQueue;
     m_GraphicsContext.pCmdQueue->AddRef();
+	m_GraphicsContext.FrameIndex = FrameIndex;
 
     Status = SetDataFlow(InputData, Parameters, Output);
     if (Status != GFSDK_SSAO_OK)

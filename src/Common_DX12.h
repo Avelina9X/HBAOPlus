@@ -201,6 +201,9 @@ struct GFSDK_D3D12_GraphicsContext
     HANDLE hFenceEvent = 0;
     UINT64 FenceValue;
     UINT NodeMask;
+	UINT FrameIndex;
+
+	static constexpr UINT kMaxFramesInFlight = 3;
 
     void Init(ID3D12Device* _pDevice, const GFSDK_SSAO_DescriptorHeaps_D3D12& DescriptorHeaps, UINT _NodeMask)
     {
@@ -249,7 +252,7 @@ struct GFSDK_D3D12_GraphicsContext
 
     void AddResourceBarrier(ID3D12Resource* pResource, D3D12_RESOURCE_STATES OldState, D3D12_RESOURCE_STATES NewState)
     {
-        if (OldState = NewState)
+        if (OldState == NewState)
         {
             return;
         }
